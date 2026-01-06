@@ -27,7 +27,13 @@ export interface Link {
   target: string;
 }
 
-export type ViewState = 'dashboard' | 'editor' | 'graph' | 'settings';
+export interface Template {
+  id: string;
+  name: string;
+  content: string; // Markdown content with placeholders like {{date}}
+}
+
+export type ViewState = 'dashboard' | 'editor' | 'graph' | 'settings' | 'templates';
 
 export interface GraphNode extends d3.SimulationNodeDatum {
   id: string;

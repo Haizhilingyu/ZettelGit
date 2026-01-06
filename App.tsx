@@ -1,19 +1,34 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Settings, Plus, LayoutGrid, Network, Search, Menu, LogOut, RefreshCw, FileText, Filter, Calendar, X } from 'lucide-react';
-import { Note, GitHubConfig, ViewState } from './types';
+import { Settings, Plus, LayoutGrid, Network, Search, Menu, LogOut, RefreshCw, FileText, Filter, Calendar, X, Copy, Trash2, Edit } from 'lucide-react';
+import { Note, GitHubConfig, ViewState, Template } from './types';
 import { GitHubService, parseFrontmatter } from './services/githubService';
 import NoteEditor from './components/NoteEditor';
 import GraphView from './components/GraphView';
 
 const LOCAL_STORAGE_KEY_CONFIG = 'zettelgit_config';
 const LOCAL_STORAGE_KEY_NOTES = 'zettelgit_notes_cache';
+const LOCAL_STORAGE_KEY_TEMPLATES = 'zettelgit_templates';
+
+const DEFAULT_TEMPLATES: Template[] = [
+    {
+        id: 'daily',
+        name: 'Daily Note',
+        content: "---\ntitle: {{date}}\ntags: [daily]\ndate: {{date}}\n---\n# Daily Log - {{date}}\n\n## Tasks\n- [ ] \n\n## Notes\n"
+    },
+    {
+        id: 'meeting',
+        name: 'Meeting',
+        content: "---\ntitle: Meeting with \ntags: [meeting]\ndate: {{date}}\n---\n# Meeting Notes\n**Date:** {{date}} {{time}}\n**Attendees:** \n\n## Agenda\n\n## Action Items\n"
+    }
+];
 
 const App: React.FC = () => {
   const [view, setView] = useState<ViewState>('dashboard');
   const [config, setConfig] = useState<GitHubConfig | null>(null);
   const [notes, setNotes] = useState<Note[]>([]);
   const [currentNote, setCurrentNote] = useState<Note | null>(null);
+  const [editorInitialContent, setEditorInitialContent] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [syncStatus, setSyncStatus] = useState<string>('');
@@ -23,10 +38,16 @@ const App: React.FC = () => {
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [dateRange, setDateRange] = useState<{start: string, end: string}>({start: '', end: ''});
 
+  // Template State
+  const [templates, setTemplates] = useState<Template[]>([]);
+  const [showTemplateModal, setShowTemplateModal] = useState(false);
+  const [editingTemplate, setEditingTemplate] = useState<Template | null>(null);
+
   // Initial Load
   useEffect(() => {
     const savedConfig = localStorage.getItem(LOCAL_STORAGE_KEY_CONFIG);
     const savedNotes = localStorage.getItem(LOCAL_STORAGE_KEY_NOTES);
+    const savedTemplates = localStorage.getItem(LOCAL_STORAGE_KEY_TEMPLATES);
     
     if (savedConfig) {
       setConfig(JSON.parse(savedConfig));
@@ -37,6 +58,13 @@ const App: React.FC = () => {
     if (savedNotes) {
       setNotes(JSON.parse(savedNotes));
     }
+
+    if (savedTemplates) {
+        setTemplates(JSON.parse(savedTemplates));
+    } else {
+        setTemplates(DEFAULT_TEMPLATES);
+        localStorage.setItem(LOCAL_STORAGE_KEY_TEMPLATES, JSON.stringify(DEFAULT_TEMPLATES));
+    }
   }, []);
 
   // Save notes to cache whenever they change
@@ -45,6 +73,12 @@ const App: React.FC = () => {
       localStorage.setItem(LOCAL_STORAGE_KEY_NOTES, JSON.stringify(notes));
     }
   }, [notes]);
+
+  // Save templates
+  const saveTemplatesToStorage = (newTemplates: Template[]) => {
+      setTemplates(newTemplates);
+      localStorage.setItem(LOCAL_STORAGE_KEY_TEMPLATES, JSON.stringify(newTemplates));
+  };
 
   // Extract all unique tags
   const allTags = useMemo(() => {
@@ -95,9 +129,6 @@ const App: React.FC = () => {
       const noteMap = new Map(newNotes.map(n => [n.path, n]));
       
       let updatedCount = 0;
-
-      // We will only fetch content for first 10 unsynced to avoid rate limit in demo
-      // In real app, we might use a recursive strategy or GraphQL
       
       for (const file of markdownFiles) {
         const existing = noteMap.get(file.path);
@@ -147,8 +178,6 @@ const App: React.FC = () => {
         }
         return [savedNote, ...prev];
     });
-    // Don't close immediately, maybe just show toast? 
-    // For now, let's keep it in editor but update the current note ref
     setCurrentNote(savedNote);
   };
 
@@ -205,6 +234,45 @@ const App: React.FC = () => {
       setConfig(null);
       localStorage.removeItem(LOCAL_STORAGE_KEY_CONFIG);
       setView('settings');
+  };
+
+  const startNewNote = (template?: Template) => {
+      let content = '';
+      if (template) {
+          // Process placeholders
+          const now = new Date();
+          const dateStr = now.toISOString().split('T')[0];
+          const timeStr = now.toTimeString().split(' ')[0].substring(0, 5);
+          
+          content = template.content
+            .replace(/\{\{date\}\}/g, dateStr)
+            .replace(/\{\{time\}\}/g, timeStr);
+      }
+      
+      setEditorInitialContent(content);
+      setCurrentNote(null);
+      setShowTemplateModal(false);
+      setView('editor');
+  };
+
+  const handleCreateTemplate = (e: React.FormEvent) => {
+      e.preventDefault();
+      const formData = new FormData(e.currentTarget as HTMLFormElement);
+      const name = formData.get('name') as string;
+      const content = formData.get('content') as string;
+
+      const newTemplate: Template = {
+          id: editingTemplate ? editingTemplate.id : Date.now().toString(),
+          name,
+          content
+      };
+
+      if (editingTemplate) {
+          saveTemplatesToStorage(templates.map(t => t.id === newTemplate.id ? newTemplate : t));
+      } else {
+          saveTemplatesToStorage([...templates, newTemplate]);
+      }
+      setEditingTemplate(null);
   };
 
   // --- Views ---
@@ -264,6 +332,7 @@ const App: React.FC = () => {
     return (
         <NoteEditor 
             note={currentNote}
+            initialContent={currentNote ? undefined : editorInitialContent}
             allNotes={notes} 
             gitHubService={new GitHubService(config)} 
             onSave={handleSaveNote}
@@ -272,7 +341,6 @@ const App: React.FC = () => {
                 const target = notes.find(n => n.id === id);
                 if (target) {
                     setCurrentNote(target);
-                    // Ensure we are in editor view, effectively reloading NoteEditor with new prop
                 } else {
                     alert(`Note ${id} not found.`);
                 }
@@ -281,8 +349,139 @@ const App: React.FC = () => {
     );
   }
 
+  if (view === 'templates') {
+      return (
+          <div className="min-h-screen bg-slate-50 flex flex-col">
+              <div className="bg-white border-b border-slate-200 p-4 flex items-center gap-4 sticky top-0 z-10">
+                  <button onClick={() => setView('dashboard')} className="p-2 hover:bg-slate-100 rounded-full text-slate-500">
+                      <X size={20} />
+                  </button>
+                  <h1 className="text-xl font-bold text-slate-800">Manage Templates</h1>
+              </div>
+              
+              <div className="p-4 max-w-2xl mx-auto w-full flex-1">
+                  {editingTemplate ? (
+                      <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
+                          <h2 className="text-lg font-bold mb-4">{editingTemplate.id ? 'Edit Template' : 'New Template'}</h2>
+                          <form onSubmit={handleCreateTemplate} className="space-y-4">
+                              <div>
+                                  <label className="block text-sm font-medium text-slate-700 mb-1">Template Name</label>
+                                  <input 
+                                    name="name" 
+                                    defaultValue={editingTemplate.name} 
+                                    required 
+                                    className="w-full p-2 border border-slate-200 rounded focus:ring-2 focus:ring-blue-500 outline-none" 
+                                  />
+                              </div>
+                              <div>
+                                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                                      Content <span className="text-slate-400 font-normal ml-2">Use {'{{date}}'}, {'{{time}}'} for placeholders</span>
+                                  </label>
+                                  <textarea 
+                                    name="content" 
+                                    defaultValue={editingTemplate.content} 
+                                    rows={10} 
+                                    className="w-full p-2 border border-slate-200 rounded focus:ring-2 focus:ring-blue-500 outline-none font-mono text-sm"
+                                  />
+                              </div>
+                              <div className="flex gap-2 justify-end">
+                                  <button type="button" onClick={() => setEditingTemplate(null)} className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded">Cancel</button>
+                                  <button type="submit" className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700">Save Template</button>
+                              </div>
+                          </form>
+                      </div>
+                  ) : (
+                      <div className="space-y-4">
+                          <button 
+                            onClick={() => setEditingTemplate({id: '', name: '', content: ''})}
+                            className="w-full py-3 border-2 border-dashed border-slate-300 rounded-xl text-slate-500 hover:border-blue-500 hover:text-blue-500 transition flex items-center justify-center gap-2 font-medium"
+                          >
+                              <Plus size={20} /> Create New Template
+                          </button>
+                          
+                          <div className="grid gap-3">
+                              {templates.map(t => (
+                                  <div key={t.id} className="bg-white p-4 rounded-xl border border-slate-200 flex justify-between items-center group">
+                                      <div className="flex items-center gap-3">
+                                          <div className="bg-blue-50 p-2 rounded-lg text-blue-600">
+                                              <Copy size={18} />
+                                          </div>
+                                          <div>
+                                              <h3 className="font-bold text-slate-700">{t.name}</h3>
+                                              <p className="text-xs text-slate-400 line-clamp-1">{t.content.substring(0, 50)}...</p>
+                                          </div>
+                                      </div>
+                                      <div className="flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                                          <button onClick={() => setEditingTemplate(t)} className="p-2 text-slate-400 hover:text-blue-600 hover:bg-slate-50 rounded-full">
+                                              <Edit size={16} />
+                                          </button>
+                                          <button 
+                                            onClick={() => {
+                                                if(confirm('Delete template?')) {
+                                                    saveTemplatesToStorage(templates.filter(temp => temp.id !== t.id));
+                                                }
+                                            }}
+                                            className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-full"
+                                          >
+                                              <Trash2 size={16} />
+                                          </button>
+                                      </div>
+                                  </div>
+                              ))}
+                          </div>
+                      </div>
+                  )}
+              </div>
+          </div>
+      );
+  }
+
   return (
-    <div className="flex flex-col h-screen bg-slate-50">
+    <div className="flex flex-col h-screen bg-slate-50 relative">
+      {/* Template Selection Modal */}
+      {showTemplateModal && (
+          <div className="absolute inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center p-4">
+              <div className="bg-white rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+                  <div className="p-4 border-b border-slate-100 flex justify-between items-center">
+                      <h2 className="font-bold text-lg text-slate-800">Create New Note</h2>
+                      <button onClick={() => setShowTemplateModal(false)} className="p-1 rounded-full hover:bg-slate-100 text-slate-500">
+                          <X size={20} />
+                      </button>
+                  </div>
+                  <div className="p-4 max-h-[60vh] overflow-y-auto">
+                      <p className="text-sm text-slate-500 mb-4">Select a template to start with:</p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <button 
+                            onClick={() => startNewNote()}
+                            className="p-4 rounded-xl border border-slate-200 hover:border-blue-500 hover:bg-blue-50 text-left transition group"
+                          >
+                              <div className="font-bold text-slate-700 group-hover:text-blue-700">Blank Note</div>
+                              <div className="text-xs text-slate-400 mt-1">Start from scratch</div>
+                          </button>
+                          {templates.map(t => (
+                              <button 
+                                key={t.id}
+                                onClick={() => startNewNote(t)}
+                                className="p-4 rounded-xl border border-slate-200 hover:border-blue-500 hover:bg-blue-50 text-left transition group"
+                              >
+                                  <div className="font-bold text-slate-700 group-hover:text-blue-700">{t.name}</div>
+                                  <div className="text-xs text-slate-400 mt-1 truncate">{t.content.substring(0, 30)}...</div>
+                              </button>
+                          ))}
+                      </div>
+                  </div>
+                  <div className="p-4 bg-slate-50 border-t border-slate-100 flex justify-end">
+                      <button 
+                        onClick={() => { setShowTemplateModal(false); setView('templates'); }}
+                        className="text-sm text-blue-600 font-medium hover:underline flex items-center gap-1"
+                      >
+                          <Settings size={14} /> Manage Templates
+                      </button>
+                  </div>
+              </div>
+          </div>
+      )}
+
       {/* Top Bar */}
       <div className="bg-white border-b border-slate-200 p-4 sticky top-0 z-10 flex items-center justify-between shadow-sm">
         <h1 className="text-xl font-bold text-slate-800 flex items-center gap-2">
@@ -455,7 +654,7 @@ const App: React.FC = () => {
       {/* Floating Action Button (Mobile) or Toolbar */}
       <div className="absolute bottom-6 right-6 z-30 md:hidden">
           <button 
-            onClick={() => { setCurrentNote(null); setView('editor'); }}
+            onClick={() => setShowTemplateModal(true)}
             className="bg-blue-600 text-white p-4 rounded-full shadow-lg hover:bg-blue-700 transition transform hover:scale-105"
           >
               <Plus size={24} />
@@ -497,7 +696,7 @@ const App: React.FC = () => {
             </button>
             <div className="w-px h-6 bg-slate-200"></div>
             <button 
-                onClick={() => { setCurrentNote(null); setView('editor'); }}
+                onClick={() => setShowTemplateModal(true)}
                 className="bg-blue-600 text-white px-4 py-1.5 rounded-full text-sm font-medium hover:bg-blue-700 transition flex items-center gap-2 shadow-sm"
             >
                 <Plus size={16} /> New Note

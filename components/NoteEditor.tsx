@@ -7,6 +7,7 @@ import { createFrontmatter, parseFrontmatter, GitHubService } from '../services/
 
 interface NoteEditorProps {
   note: Note | null; // null means new note
+  initialContent?: string; // Content from template
   allNotes: Note[];
   gitHubService: GitHubService;
   onSave: (note: Note) => void;
@@ -14,7 +15,7 @@ interface NoteEditorProps {
   onNoteLinkClick: (noteId: string) => void;
 }
 
-const NoteEditor: React.FC<NoteEditorProps> = ({ note, allNotes, gitHubService, onSave, onCancel, onNoteLinkClick }) => {
+const NoteEditor: React.FC<NoteEditorProps> = ({ note, initialContent, allNotes, gitHubService, onSave, onCancel, onNoteLinkClick }) => {
   const [content, setContent] = useState('');
   const [metadata, setMetadata] = useState<NoteMetadata>({
     title: '',
@@ -39,15 +40,22 @@ const NoteEditor: React.FC<NoteEditorProps> = ({ note, allNotes, gitHubService, 
       setMetadata(parsed.metadata);
       setContent(parsed.body.trim());
       setIsPreview(true);
+    } else if (initialContent) {
+      // Load from template
+      const parsed = parseFrontmatter(initialContent);
+      setMetadata(parsed.metadata);
+      setContent(parsed.body.trim());
+      setIsPreview(false);
     } else {
         setMetadata({
             title: '',
             tags: [],
             date: new Date().toISOString().split('T')[0]
         });
+        setContent('');
         setIsPreview(false);
     }
-  }, [note]);
+  }, [note, initialContent]);
 
   // Calculate Backlinks
   const backlinks = useMemo(() => {
