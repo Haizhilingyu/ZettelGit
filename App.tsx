@@ -1,0 +1,396 @@
+import React, { useState, useEffect } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Settings, Plus, LayoutGrid, Network, Search, Menu, LogOut, RefreshCw, FileText } from 'lucide-react';
+import { Note, GitHubConfig, ViewState } from './types';
+import { GitHubService, parseFrontmatter } from './services/githubService';
+import NoteEditor from './components/NoteEditor';
+import GraphView from './components/GraphView';
+
+const LOCAL_STORAGE_KEY_CONFIG = 'zettelgit_config';
+const LOCAL_STORAGE_KEY_NOTES = 'zettelgit_notes_cache';
+
+const App: React.FC = () => {
+  const [view, setView] = useState<ViewState>('dashboard');
+  const [config, setConfig] = useState<GitHubConfig | null>(null);
+  const [notes, setNotes] = useState<Note[]>([]);
+  const [currentNote, setCurrentNote] = useState<Note | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [syncStatus, setSyncStatus] = useState<string>('');
+
+  // Initial Load
+  useEffect(() => {
+    const savedConfig = localStorage.getItem(LOCAL_STORAGE_KEY_CONFIG);
+    const savedNotes = localStorage.getItem(LOCAL_STORAGE_KEY_NOTES);
+    
+    if (savedConfig) {
+      setConfig(JSON.parse(savedConfig));
+    } else {
+      setView('settings');
+    }
+
+    if (savedNotes) {
+      setNotes(JSON.parse(savedNotes));
+    }
+  }, []);
+
+  // Save notes to cache whenever they change
+  useEffect(() => {
+    if (notes.length > 0) {
+      localStorage.setItem(LOCAL_STORAGE_KEY_NOTES, JSON.stringify(notes));
+    }
+  }, [notes]);
+
+  const handleSaveConfig = async (newConfig: GitHubConfig) => {
+    setLoading(true);
+    const service = new GitHubService(newConfig);
+    const valid = await service.validateToken();
+    setLoading(false);
+
+    if (valid) {
+      setConfig(newConfig);
+      localStorage.setItem(LOCAL_STORAGE_KEY_CONFIG, JSON.stringify(newConfig));
+      setView('dashboard');
+      syncNotes(newConfig);
+    } else {
+      alert('Invalid Token or connection error');
+    }
+  };
+
+  const syncNotes = async (cfg: GitHubConfig = config!) => {
+    if (!cfg) return;
+    setLoading(true);
+    setSyncStatus('Fetching file list...');
+    const service = new GitHubService(cfg);
+
+    try {
+      const files = await service.listFiles();
+      const markdownFiles = files.filter((f: any) => f.name.endsWith('.md'));
+      
+      setSyncStatus(`Found ${markdownFiles.length} notes. Syncing content...`);
+      
+      // Simple sync strategy: Check if we have the file with same SHA
+      // If not, fetch content.
+      const newNotes: Note[] = [...notes];
+      const noteMap = new Map(newNotes.map(n => [n.path, n]));
+      
+      let updatedCount = 0;
+
+      // We will only fetch content for first 10 unsynced to avoid rate limit in demo
+      // In real app, we might use a recursive strategy or GraphQL
+      
+      for (const file of markdownFiles) {
+        const existing = noteMap.get(file.path);
+        if (!existing || existing.sha !== file.sha) {
+           // Need update
+           const { content, sha } = await service.getFileContent(file.path);
+           const { metadata, body } = parseFrontmatter(content);
+           
+           const note: Note = {
+             id: file.name.replace('.md', ''),
+             sha,
+             path: file.path,
+             content: content, // Store full content for editing
+             metadata,
+             isSynced: true
+           };
+           
+           // Update map
+           noteMap.set(file.path, note);
+           updatedCount++;
+           setSyncStatus(`Updated ${updatedCount} notes...`);
+        }
+      }
+      
+      // Convert map back to array and sort by date descending
+      const finalNotes = Array.from(noteMap.values()).sort((a, b) => 
+        new Date(b.metadata.date).getTime() - new Date(a.metadata.date).getTime()
+      );
+
+      setNotes(finalNotes);
+      setSyncStatus('');
+    } catch (e: any) {
+      console.error(e);
+      setSyncStatus(`Sync failed: ${e.message}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSaveNote = (savedNote: Note) => {
+    setNotes(prev => {
+        const exists = prev.findIndex(n => n.id === savedNote.id);
+        if (exists >= 0) {
+            const copy = [...prev];
+            copy[exists] = savedNote;
+            return copy;
+        }
+        return [savedNote, ...prev];
+    });
+    // Don't close immediately, maybe just show toast? 
+    // For now, let's keep it in editor but update the current note ref
+    setCurrentNote(savedNote);
+  };
+
+  const handleDeleteNote = async (note: Note) => {
+      if(!config || !window.confirm("Are you sure you want to delete this note?")) return;
+      
+      setLoading(true);
+      try {
+          const service = new GitHubService(config);
+          if (note.sha) {
+              await service.deleteFile(note.path, note.sha);
+          }
+          setNotes(prev => prev.filter(n => n.id !== note.id));
+          setCurrentNote(null);
+          setView('dashboard');
+      } catch (e) {
+          alert("Failed to delete");
+      } finally {
+          setLoading(false);
+      }
+  };
+
+  const filteredNotes = notes.filter(n => 
+      n.metadata.title.toLowerCase().includes(searchQuery.toLowerCase()) || 
+      n.metadata.tags.some(t => t.toLowerCase().includes(searchQuery.toLowerCase()))
+  );
+
+  const handleLogout = () => {
+      setConfig(null);
+      localStorage.removeItem(LOCAL_STORAGE_KEY_CONFIG);
+      setView('settings');
+  };
+
+  // --- Views ---
+
+  if (view === 'settings' || !config) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="bg-white p-8 rounded-2xl shadow-xl w-full max-w-md">
+          <div className="flex justify-center mb-6">
+             <div className="bg-blue-100 p-4 rounded-full">
+                <Network className="text-blue-600 w-8 h-8" />
+             </div>
+          </div>
+          <h1 className="text-2xl font-bold text-center text-slate-800 mb-2">ZettelGit</h1>
+          <p className="text-center text-slate-500 mb-8">Connect your GitHub Digital Garden</p>
+          
+          <form onSubmit={(e) => {
+            e.preventDefault();
+            const formData = new FormData(e.currentTarget);
+            handleSaveConfig({
+              token: formData.get('token') as string,
+              owner: formData.get('owner') as string,
+              repo: formData.get('repo') as string,
+              path: formData.get('path') as string || 'notes',
+            });
+          }} className="space-y-4">
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Personal Access Token</label>
+              <input name="token" type="password" required className="w-full p-3 border border-slate-200 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none transition" placeholder="ghp_..." />
+              <p className="text-xs text-slate-400 mt-1">Requires 'repo' scope.</p>
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+                <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1">Owner</label>
+                    <input name="owner" type="text" required className="w-full p-3 border border-slate-200 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" placeholder="username" />
+                </div>
+                <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1">Repo</label>
+                    <input name="repo" type="text" required className="w-full p-3 border border-slate-200 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" placeholder="my-notes" />
+                </div>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Path (Folder)</label>
+              <input name="path" type="text" defaultValue="notes" className="w-full p-3 border border-slate-200 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" placeholder="notes" />
+            </div>
+            
+            <button type="submit" disabled={loading} className="w-full bg-blue-600 text-white py-3 rounded-lg font-bold hover:bg-blue-700 transition flex justify-center items-center">
+                {loading ? <RefreshCw className="animate-spin" /> : 'Connect'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  if (view === 'editor') {
+    return (
+        <NoteEditor 
+            note={currentNote}
+            allNotes={notes} 
+            gitHubService={new GitHubService(config)} 
+            onSave={handleSaveNote}
+            onCancel={() => setView('dashboard')}
+            onNoteLinkClick={(id) => {
+                const target = notes.find(n => n.id === id);
+                if (target) {
+                    setCurrentNote(target);
+                    // Ensure we are in editor view, effectively reloading NoteEditor with new prop
+                } else {
+                    alert(`Note ${id} not found.`);
+                }
+            }}
+        />
+    );
+  }
+
+  return (
+    <div className="flex flex-col h-screen bg-slate-50">
+      {/* Top Bar */}
+      <div className="bg-white border-b border-slate-200 p-4 sticky top-0 z-10 flex items-center justify-between shadow-sm">
+        <h1 className="text-xl font-bold text-slate-800 flex items-center gap-2">
+            <Network className="text-blue-600" size={24} />
+            <span className="hidden sm:inline">ZettelGit</span>
+        </h1>
+        
+        {view === 'dashboard' && (
+            <div className="flex-1 max-w-md mx-4 relative">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+                <input 
+                    type="text" 
+                    placeholder="Search notes..." 
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="w-full pl-10 pr-4 py-2 bg-slate-100 rounded-full text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                />
+            </div>
+        )}
+
+        <div className="flex gap-2">
+            <button onClick={() => syncNotes()} disabled={loading} className="p-2 text-slate-600 hover:bg-slate-100 rounded-full" title="Sync">
+                <RefreshCw size={20} className={loading ? "animate-spin" : ""} />
+            </button>
+            <button onClick={handleLogout} className="p-2 text-slate-600 hover:bg-slate-100 rounded-full" title="Logout">
+                <LogOut size={20} />
+            </button>
+        </div>
+      </div>
+
+      {/* Main Content */}
+      <div className="flex-1 overflow-hidden relative">
+        {syncStatus && (
+            <div className="bg-blue-50 text-blue-700 text-xs py-1 px-4 text-center absolute w-full z-20">
+                {syncStatus}
+            </div>
+        )}
+
+        {view === 'dashboard' && (
+            <div className="h-full overflow-y-auto p-4 pb-24">
+                {filteredNotes.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center h-64 text-slate-400">
+                        <FileText size={48} className="mb-4 opacity-50" />
+                        <p>No notes found. Create your first Zettel!</p>
+                    </div>
+                ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                        {filteredNotes.map(note => (
+                            <div 
+                                key={note.id} 
+                                onClick={() => { setCurrentNote(note); setView('editor'); }}
+                                className="bg-white p-5 rounded-xl border border-slate-100 shadow-sm hover:shadow-md transition cursor-pointer group"
+                            >
+                                <div className="flex justify-between items-start mb-2">
+                                    <h3 className="font-bold text-slate-800 text-lg group-hover:text-blue-600 transition truncate pr-4">
+                                        {note.metadata.title || "Untitled"}
+                                    </h3>
+                                    <span className="text-[10px] font-mono text-slate-400 bg-slate-50 px-1 rounded">
+                                        {note.id.substring(0, 8)}
+                                    </span>
+                                </div>
+                                <p className="text-slate-500 text-sm line-clamp-3 mb-4 h-15">
+                                    {note.content.replace(/---[\s\S]*?---/, '').replace(/[#*`]/g, '').substring(0, 150)}...
+                                </p>
+                                <div className="flex items-center justify-between mt-auto">
+                                    <div className="flex gap-1 flex-wrap">
+                                        {note.metadata.tags.slice(0, 3).map(tag => (
+                                            <span key={tag} className="text-xs bg-slate-100 text-slate-500 px-2 py-0.5 rounded-md">#{tag}</span>
+                                        ))}
+                                    </div>
+                                    <span className="text-xs text-slate-300">
+                                        {new Date(note.metadata.date).toLocaleDateString()}
+                                    </span>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                )}
+            </div>
+        )}
+
+        {view === 'graph' && (
+            <GraphView 
+                notes={notes} 
+                onNodeClick={(id) => {
+                    const note = notes.find(n => n.id === id);
+                    if(note) {
+                        setCurrentNote(note);
+                        setView('editor');
+                    }
+                }} 
+            />
+        )}
+      </div>
+
+      {/* Floating Action Button (Mobile) or Toolbar */}
+      <div className="absolute bottom-6 right-6 z-30 md:hidden">
+          <button 
+            onClick={() => { setCurrentNote(null); setView('editor'); }}
+            className="bg-blue-600 text-white p-4 rounded-full shadow-lg hover:bg-blue-700 transition transform hover:scale-105"
+          >
+              <Plus size={24} />
+          </button>
+      </div>
+
+      {/* Bottom Nav (Mobile Only) */}
+      <div className="md:hidden bg-white border-t border-slate-200 p-2 flex justify-around items-center sticky bottom-0 z-20">
+          <button 
+            onClick={() => setView('dashboard')} 
+            className={`p-2 rounded-lg flex flex-col items-center gap-1 ${view === 'dashboard' ? 'text-blue-600' : 'text-slate-400'}`}
+          >
+              <LayoutGrid size={20} />
+              <span className="text-[10px]">Notes</span>
+          </button>
+          <button 
+            onClick={() => setView('graph')} 
+            className={`p-2 rounded-lg flex flex-col items-center gap-1 ${view === 'graph' ? 'text-blue-600' : 'text-slate-400'}`}
+          >
+              <Network size={20} />
+              <span className="text-[10px]">Graph</span>
+          </button>
+      </div>
+      
+      {/* Desktop Sidebar / Floating Controls equivalent */}
+      <div className="hidden md:block absolute bottom-8 left-1/2 -translate-x-1/2 bg-white/90 backdrop-blur border border-slate-200 shadow-lg rounded-full px-6 py-3 z-30">
+          <div className="flex items-center gap-8">
+            <button 
+                onClick={() => setView('dashboard')} 
+                className={`flex items-center gap-2 ${view === 'dashboard' ? 'text-blue-600 font-medium' : 'text-slate-500 hover:text-slate-800'}`}
+            >
+                <LayoutGrid size={18} /> Notes
+            </button>
+             <button 
+                onClick={() => setView('graph')} 
+                className={`flex items-center gap-2 ${view === 'graph' ? 'text-blue-600 font-medium' : 'text-slate-500 hover:text-slate-800'}`}
+            >
+                <Network size={18} /> Graph
+            </button>
+            <div className="w-px h-6 bg-slate-200"></div>
+            <button 
+                onClick={() => { setCurrentNote(null); setView('editor'); }}
+                className="bg-blue-600 text-white px-4 py-1.5 rounded-full text-sm font-medium hover:bg-blue-700 transition flex items-center gap-2 shadow-sm"
+            >
+                <Plus size={16} /> New Note
+            </button>
+          </div>
+      </div>
+
+    </div>
+  );
+};
+
+const root = createRoot(document.getElementById('root')!);
+root.render(<App />);
+
+export default App;

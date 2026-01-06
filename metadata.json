@@ -1,0 +1,5 @@
+{
+  "name": "ZettelGit",
+  "description": "A mobile-first Zettelkasten note-taking system backed by GitHub. Features bi-directional linking, graph visualization, and Markdown editing with image uploads.",
+  "requestFramePermissions": []
+}
