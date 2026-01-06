@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Settings, Plus, LayoutGrid, Network, Search, Menu, LogOut, RefreshCw, FileText } from 'lucide-react';
+import { Settings, Plus, LayoutGrid, Network, Search, Menu, LogOut, RefreshCw, FileText, Filter, Calendar, X } from 'lucide-react';
 import { Note, GitHubConfig, ViewState } from './types';
 import { GitHubService, parseFrontmatter } from './services/githubService';
 import NoteEditor from './components/NoteEditor';
@@ -17,6 +17,11 @@ const App: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [syncStatus, setSyncStatus] = useState<string>('');
+
+  // Filtering State
+  const [showFilters, setShowFilters] = useState(false);
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [dateRange, setDateRange] = useState<{start: string, end: string}>({start: '', end: ''});
 
   // Initial Load
   useEffect(() => {
@@ -40,6 +45,21 @@ const App: React.FC = () => {
       localStorage.setItem(LOCAL_STORAGE_KEY_NOTES, JSON.stringify(notes));
     }
   }, [notes]);
+
+  // Extract all unique tags
+  const allTags = useMemo(() => {
+    const tags = new Set<string>();
+    notes.forEach(note => {
+      note.metadata.tags.forEach(tag => tags.add(tag));
+    });
+    return Array.from(tags).sort();
+  }, [notes]);
+
+  const toggleTag = (tag: string) => {
+    setSelectedTags(prev => 
+      prev.includes(tag) ? prev.filter(t => t !== tag) : [...prev, tag]
+    );
+  };
 
   const handleSaveConfig = async (newConfig: GitHubConfig) => {
     setLoading(true);
@@ -151,10 +171,35 @@ const App: React.FC = () => {
       }
   };
 
-  const filteredNotes = notes.filter(n => 
-      n.metadata.title.toLowerCase().includes(searchQuery.toLowerCase()) || 
-      n.metadata.tags.some(t => t.toLowerCase().includes(searchQuery.toLowerCase()))
-  );
+  const filteredNotes = notes.filter(n => {
+      // 1. Text Search
+      const searchLower = searchQuery.toLowerCase();
+      const matchesSearch = 
+          searchQuery === '' ||
+          n.metadata.title.toLowerCase().includes(searchLower) || 
+          n.metadata.tags.some(t => t.toLowerCase().includes(searchLower)) ||
+          n.id.toLowerCase().includes(searchLower);
+
+      // 2. Tag Filter (AND logic: must contain all selected tags)
+      const matchesTags = selectedTags.length === 0 || 
+          selectedTags.every(tag => n.metadata.tags.includes(tag));
+
+      // 3. Date Filter
+      let matchesDate = true;
+      const noteDate = new Date(n.metadata.date).getTime();
+      
+      if (dateRange.start) {
+          const start = new Date(dateRange.start).setHours(0,0,0,0);
+          if (noteDate < start) matchesDate = false;
+      }
+      
+      if (dateRange.end && matchesDate) {
+          const end = new Date(dateRange.end).setHours(23,59,59,999);
+          if (noteDate > end) matchesDate = false;
+      }
+
+      return matchesSearch && matchesTags && matchesDate;
+  });
 
   const handleLogout = () => {
       setConfig(null);
@@ -246,15 +291,24 @@ const App: React.FC = () => {
         </h1>
         
         {view === 'dashboard' && (
-            <div className="flex-1 max-w-md mx-4 relative">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
-                <input 
-                    type="text" 
-                    placeholder="Search notes..." 
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full pl-10 pr-4 py-2 bg-slate-100 rounded-full text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/50"
-                />
+            <div className="flex-1 max-w-md mx-4 relative flex gap-2">
+                <div className="relative flex-1">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 w-4 h-4" />
+                    <input 
+                        type="text" 
+                        placeholder="Search notes..." 
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        className="w-full pl-10 pr-4 py-2 bg-slate-100 rounded-full text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                    />
+                </div>
+                <button 
+                    onClick={() => setShowFilters(!showFilters)}
+                    className={`p-2 rounded-full transition ${showFilters || selectedTags.length > 0 || dateRange.start || dateRange.end ? 'bg-blue-100 text-blue-600' : 'text-slate-500 hover:bg-slate-100'}`}
+                    title="Filters"
+                >
+                    <Filter size={20} />
+                </button>
             </div>
         )}
 
@@ -278,6 +332,71 @@ const App: React.FC = () => {
 
         {view === 'dashboard' && (
             <div className="h-full overflow-y-auto p-4 pb-24">
+                {/* Filters Panel */}
+                {showFilters && (
+                    <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm mb-4 space-y-4 animate-in fade-in slide-in-from-top-2">
+                        {/* Date Range */}
+                        <div>
+                            <label className="text-xs font-bold text-slate-500 uppercase mb-2 block flex items-center gap-1">
+                                <Calendar size={12} /> Date Range
+                            </label>
+                            <div className="flex gap-2 items-center">
+                                <input 
+                                    type="date" 
+                                    value={dateRange.start}
+                                    onChange={(e) => setDateRange(prev => ({...prev, start: e.target.value}))}
+                                    className="bg-slate-50 border border-slate-200 rounded px-2 py-1 text-sm w-full"
+                                />
+                                <span className="text-slate-400">-</span>
+                                <input 
+                                    type="date" 
+                                    value={dateRange.end}
+                                    onChange={(e) => setDateRange(prev => ({...prev, end: e.target.value}))}
+                                    className="bg-slate-50 border border-slate-200 rounded px-2 py-1 text-sm w-full"
+                                />
+                            </div>
+                        </div>
+
+                        {/* Tags */}
+                        <div>
+                            <label className="text-xs font-bold text-slate-500 uppercase mb-2 block flex items-center gap-1">
+                                <Filter size={12} /> Filter by Tags
+                            </label>
+                            <div className="flex flex-wrap gap-2">
+                                {allTags.map(tag => (
+                                    <button
+                                        key={tag}
+                                        onClick={() => toggleTag(tag)}
+                                        className={`px-2 py-1 rounded-md text-xs border transition ${
+                                            selectedTags.includes(tag) 
+                                            ? 'bg-blue-100 text-blue-700 border-blue-200' 
+                                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                                        }`}
+                                    >
+                                        #{tag}
+                                    </button>
+                                ))}
+                                {allTags.length === 0 && <span className="text-slate-400 text-xs italic">No tags available</span>}
+                            </div>
+                        </div>
+                        
+                        {/* Clear Filters */}
+                        {(selectedTags.length > 0 || dateRange.start || dateRange.end) && (
+                            <div className="flex justify-end pt-2 border-t border-slate-100">
+                                <button 
+                                    onClick={() => {
+                                        setSelectedTags([]);
+                                        setDateRange({start: '', end: ''});
+                                    }}
+                                    className="text-xs text-red-500 hover:text-red-700 font-medium flex items-center gap-1"
+                                >
+                                    <X size={12} /> Clear Filters
+                                </button>
+                            </div>
+                        )}
+                    </div>
+                )}
+
                 {filteredNotes.length === 0 ? (
                     <div className="flex flex-col items-center justify-center h-64 text-slate-400">
                         <FileText size={48} className="mb-4 opacity-50" />
